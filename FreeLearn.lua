@@ -1,6 +1,6 @@
 -- FreeLearn v3 — 自由职业学习面板 (egod's Free Learn)
 -- 命令: /efl (/freelearn /fl) 开关
--- 顶部页签: 9职业 + 其它职业 + 种族技能
+-- 顶部页签: 9职业 + 种族技能
 --   职业页: 左=该职业技能(训练师+初始, 种族技已剔除) | 右=专精分节页签(3个)切换天赋授予法术
 --   种族技能页: 左=按种族分节的种族/通用技能(攻击/投掷/影遁…), 右栏隐藏
 -- 交互: 左键=学习(.learn), 右键=遗忘(.unlearn), 未学会图标灰色, 0.5s 后刷新
@@ -12,14 +12,14 @@ if _G.GetLocale and GetLocale() == "zhCN" then
   L = {
     title = "自由学习", left = "技能", right = "专精", known = "已学会",
     hint = "左键学习 · 右键遗忘 · 滚轮翻看 · /efl 关闭",
-    other = "其它职业", racial = "种族技能", empty = "此页没有技能",
+    racial = "种族技能", empty = "此页没有技能",
     allSpecs = "专精",
   }
 else
   L = {
     title = "Free Learn", left = "Spells", right = "Specs", known = "Known",
     hint = "Left-click learn · Right-click unlearn · Scroll · /efl closes",
-    other = "Other class", racial = "Racial", empty = "No spells",
+    racial = "Racial", empty = "No spells",
     allSpecs = "Spec",
   }
 end
@@ -51,22 +51,41 @@ local function SpellIcon(id)
     if ok and icon then return icon end
   end
 end
+-- 已学会判定: 本客户端只有 C_SpellBook.IsSpellKnown 是真 API
+-- (exe 文档: Usage: local isKnown = C_SpellBook.IsSpellKnown(spellID); IsPlayerSpell 不存在)
+local KNOWN_API = nil
+local function FindKnownAPI()
+  if KNOWN_API ~= nil then return KNOWN_API end
+  for _, cand in ipairs({
+    { "C_SpellBook", "IsSpellKnown" },
+    { nil, "IsSpellKnown" },
+    { "C_Spell", "IsSpellKnown" },
+    { nil, "IsPlayerSpell" },
+    { nil, "IsSpellKnownOrOverridesKnown" },
+  }) do
+    local parent, key = cand[1], cand[2]
+    local fn = (parent and _G[parent] and _G[parent][key]) or (not parent and _G[key] and _G[key])
+    if type(fn) == "function" then KNOWN_API = { parent, key, fn }; return KNOWN_API end
+  end
+  KNOWN_API = false
+  return KNOWN_API
+end
 local function IsKnown(id)
-  if C_Spell and C_Spell.IsSpellKnown then
-    local ok, has = pcall(C_Spell.IsSpellKnown, id)
-    if ok then return has end
-  end
-  if IsSpellKnown then
-    local ok, has = pcall(IsSpellKnown, id)
-    if ok then return has end
-  end
+  local api = FindKnownAPI()
+  if not api then return false end
+  local ok, has = pcall(api[3], id)
+  if ok and type(has) == "boolean" then return has end
   return false
+end
+local function CanCheckKnown()
+  return FindKnownAPI() ~= false
 end
 local function SendGM(msg)
   local ok, err = pcall(SendChatMessage, msg, "SAY")
   if not ok and DEFAULT_CHAT_FRAME then
     DEFAULT_CHAT_FRAME:AddMessage("|cffff4444FreeLearn: 命令发送失败 " .. tostring(err))
   end
+  return ok
 end
 
 -- 等级门槛: 服务器 .learn 是 GM 命令不检查等级, 拦截必须在客户端做
@@ -83,9 +102,41 @@ local function LevelBlocked(need)
   return pl ~= nil and pl < need
 end
 
+-- 学习/遗忘后持续刷新: .learn 回包与客户端 spellbook 同步有延迟,
+-- 单次 0.5s 定时不够 -> 连刷 2s / 最多 8 次, 变化即亮/灭
+local refreshTick = 0
+local function ScheduleRefresh()
+  refreshTick = refreshTick + 1
+  local tick = refreshTick
+  local left = 8
+  local function step()
+    if tick ~= refreshTick or not frame then return end -- 被新请求接管或面板已销毁
+    if frame.Update then frame.Update() end
+    left = left - 1
+    if left > 0 then C_Timer.After(0.3, step) end
+  end
+  C_Timer.After(0.3, step)
+end
+
 --================ 状态 ================
--- mode: "class" | "other" | "racial"
+-- mode: "class" | "racial"
 local state = { cls = nil, mode = "class", spec = 1, lrows = {}, rrows = {}, loff = 0, roff = 0 }
+
+-- 链状态: 返回 已学数, 最后已学法术, 总级数, 下一个未学法术, 其等级
+local function ChainState(ch)
+  local n = #ch / 2
+  local k, last, nxt, nxtLv = 0, nil, nil, nil
+  for i = 1, n do
+    local sp, lv = ch[i * 2 - 1], ch[i * 2]
+    if IsKnown(sp) then
+      k = k + 1
+      last = sp
+    elseif not nxt then
+      nxt, nxtLv = sp, lv
+    end
+  end
+  return k, last, n, nxt, nxtLv
+end
 
 local function BuildLeftRows()
   local lrows = {}
@@ -95,34 +146,35 @@ local function BuildLeftRows()
     for i, id in ipairs(FreeLearnRacial or {}) do sp[i] = id end
     table.sort(sp)
     for _, id in ipairs(sp) do lrows[#lrows + 1] = { spell = id, lv = "-" } end
-  elseif state.mode == "other" then
-    local mine = state.mineCls
-    for _, cls in ipairs(FreeLearnClassOrder or {}) do
-      if cls ~= mine then
-        local tag = FreeLearnClassTag and FreeLearnClassTag[cls] or "?"
-        local loc = LOCALIZED_CLASS_NAMES_MALE and LOCALIZED_CLASS_NAMES_MALE[tag]
-        lrows[#lrows + 1] = { header = loc or tag }
-        local d = FreeLearnData and FreeLearnData[cls]
-        if d then
-          local lvs = {}
-          for lv in pairs(d) do lvs[#lvs + 1] = lv end
-          table.sort(lvs)
-          for _, lv in ipairs(lvs) do
-            for i = 1, #d[lv] do lrows[#lrows + 1] = { spell = d[lv][i], lv = lv } end
-          end
-        end
-      end
-    end
   else
     local d = FreeLearnData and FreeLearnData[state.cls]
+    local chains = FreeLearnChains and FreeLearnChains[state.cls]
+    local inChain = {}
+    local rows = {}
+    if chains then
+      for _, ch in ipairs(chains) do
+        rows[#rows + 1] = { lv = ch[2], spell = ch[1], chain = ch }
+        for i = 1, #ch, 2 do inChain[ch[i]] = true end
+      end
+    end
     if d then
       local lvs = {}
       for lv in pairs(d) do lvs[#lvs + 1] = lv end
       table.sort(lvs)
       for _, lv in ipairs(lvs) do
-        for i = 1, #d[lv] do lrows[#lrows + 1] = { spell = d[lv][i], lv = lv } end
+        for i = 1, #d[lv] do
+          if not inChain[d[lv][i]] then
+            rows[#rows + 1] = { lv = lv, spell = d[lv][i] }
+          end
+        end
       end
     end
+    -- 链行(取首rank的lv)与普通行合并按等级排序
+    table.sort(rows, function(a, b)
+      if a.lv ~= b.lv then return a.lv < b.lv end
+      return a.spell < b.spell
+    end)
+    for i = 1, #rows do lrows[#lrows + 1] = rows[i] end
   end
   state.lrows = lrows
   state.loff = 0
@@ -136,24 +188,8 @@ local function BuildRightRows()
     return
   end
   local si = state.spec
-  local spec = (state.mode == "other") and nil or (FreeLearnSpecs and FreeLearnSpecs[state.cls])
-  if state.mode == "other" then
-    -- 其它职业: 各职业天赋混排, 职业名做分节头
-    for _, cls in ipairs(FreeLearnClassOrder or {}) do
-      if cls ~= state.mineCls then
-        local tag = FreeLearnClassTag and FreeLearnClassTag[cls] or "?"
-        local loc = LOCALIZED_CLASS_NAMES_MALE and LOCALIZED_CLASS_NAMES_MALE[tag]
-        local s = FreeLearnSpecs and FreeLearnSpecs[cls]
-        if s then
-          rrows[#rrows + 1] = { header = loc or tag }
-          local sec = {}
-          for _, n in ipairs(s.nodes) do sec[#sec + 1] = n end
-          table.sort(sec, function(a, b) return a[3] < b[3] or (a[3] == b[3] and a[1] < b[1]) end)
-          for _, n in ipairs(sec) do rrows[#rrows + 1] = { spell = n[1], lv = n[3] } end
-        end
-      end
-    end
-  elseif spec then
+  local spec = FreeLearnSpecs and FreeLearnSpecs[state.cls]
+  if spec then
     local sec = {}
     for _, n in ipairs(spec.nodes) do
       if n[2] == si then sec[#sec + 1] = n end
@@ -195,19 +231,45 @@ local function MakeRow(parent, index, col)
     local r = self.row
     if not r or not r.spell then return end
     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-    pcall(GameTooltip.SetSpellByID, GameTooltip, r.spell)
-    if LevelBlocked(r.lv) then
-      GameTooltip:AddLine("需要等级 " .. tostring(r.lv) .. " (当前 " .. tostring(PlayerLevel()) .. ")", 1, 0.3, 0.3)
+    if r.chain then
+      local k, last, n, nxt, nxtLv = ChainState(r.chain)
+      pcall(GameTooltip.SetSpellByID, GameTooltip, last or r.spell)
+      if k < n then
+        GameTooltip:AddLine("rank " .. k .. " / " .. n .. " · 下一级需要等级 " .. tostring(nxtLv) .. " (当前 " .. tostring(PlayerLevel() or "?") .. ")",
+          LevelBlocked(nxtLv) and 1 or 0.7, LevelBlocked(nxtLv) and 0.3 or 0.8, LevelBlocked(nxtLv) and 0.3 or 0.7)
+      else
+        GameTooltip:AddLine("rank " .. k .. " / " .. n .. " · 已满级", 0.3, 1, 0.3)
+      end
+    else
+      pcall(GameTooltip.SetSpellByID, GameTooltip, r.spell)
+      if LevelBlocked(r.lv) then
+        GameTooltip:AddLine("需要等级 " .. tostring(r.lv) .. " (当前 " .. tostring(PlayerLevel()) .. ")", 1, 0.3, 0.3)
+      end
     end
     GameTooltip:AddLine(L.hint, 0.7, 0.7, 0.7)
     GameTooltip:Show()
   end)
   b:SetScript("OnLeave", function() GameTooltip:Hide() end)
-  -- 统一点击: 左键=学习, 右键=遗忘 (OnClick 只挂一处, 避免右键双发)
+  -- 统一点击: 左键=学习(+1 rank), 右键=遗忘(-1 rank) (OnClick 只挂一处, 避免右键双发)
   b:SetScript("OnClick", function(self, mouseBtn)
     local r = self.row
     if not r or not r.spell then return end
-    if mouseBtn == "RightButton" then
+    if r.chain then
+      local k, last, n, nxt, nxtLv = ChainState(r.chain)
+      if mouseBtn == "RightButton" then
+        if last then SendGM(".unlearn " .. last) end -- 遗忘最高已学 rank (永远允许)
+      elseif not nxt then
+        if DEFAULT_CHAT_FRAME then
+          DEFAULT_CHAT_FRAME:AddMessage("|cff00ff00自由学习: " .. SpellName(last or r.spell) .. " 已满级 (" .. n .. "/" .. n .. ")|r")
+        end
+      elseif LevelBlocked(nxtLv) then
+        if DEFAULT_CHAT_FRAME then
+          DEFAULT_CHAT_FRAME:AddMessage("|cffff4444自由学习: 需要等级 " .. tostring(nxtLv) .. " 才能学习 " .. SpellName(nxt) .. " (当前 " .. tostring(PlayerLevel()) .. ")|r")
+        end
+      else
+        SendGM(".learn " .. nxt)
+      end
+    elseif mouseBtn == "RightButton" then
       SendGM(".unlearn " .. r.spell) -- 遗忘永远允许 (已学会的就不受等级限制)
     elseif LevelBlocked(r.lv) then
       if DEFAULT_CHAT_FRAME then
@@ -216,7 +278,7 @@ local function MakeRow(parent, index, col)
     else
       SendGM(".learn " .. r.spell)
     end
-    C_Timer.After(0.5, frame.Update)
+    ScheduleRefresh()
   end)
   return b
 end
@@ -236,21 +298,30 @@ local function RefreshRow(w, r)
     w:SetScript("OnLeave", nil)
   else
     w.header:Hide()
-    local known = IsKnown(r.spell)
+    local disp, known = r.spell, false
+    local lvText, lvColor = tostring(r.lv), nil
+    if r.chain then
+      local k, last, n, nxt, nxtLv = ChainState(r.chain)
+      known = (k > 0)
+      disp = last or r.spell
+      if k > 0 then
+        lvText, lvColor = k .. "/" .. n, "|cff00ff00"   -- 已学会: 显示 rank 进度(绿)
+      elseif LevelBlocked(r.lv) then
+        lvColor = "|cffff4444"                              -- 未学+超等级: 需求等级红
+      end
+    else
+      known = IsKnown(r.spell)
+      if known and lvText ~= "-" then lvColor = "|cff00ff00"
+      elseif LevelBlocked(r.lv) then lvColor = "|cffff4444" end
+    end
     w.icon:Show()
-    w.icon:SetTexture(SpellIcon(r.spell) or "Interface\\Icons\\INV_Misc_QuestionMark")
-    w.icon:SetDesaturated(not known)
+    w.icon:SetTexture(SpellIcon(disp) or "Interface\\Icons\\INV_Misc_QuestionMark")
+    w.icon:SetDesaturated(not known) -- 未学会 = 灰色, 已学会 = 彩色
     w.name:Show()
-    w.name:SetText(SpellName(r.spell))
+    w.name:SetText(SpellName(disp))
     w.name:SetTextColor(known and 1 or 0.62, known and 1 or 0.62, known and 1 or 0.62)
     w.lv:Show()
-    local lv = tostring(r.lv)
-    if known and lv ~= "-" then
-      lv = "|cff00ff00" .. lv .. "|r"
-    elseif LevelBlocked(r.lv) then
-      lv = "|cffff4444" .. lv .. "|r" -- 超出自身等级: 红色
-    end
-    w.lv:SetText(lv)
+    w.lv:SetText(lvColor and (lvColor .. lvText .. "|r") or lvText)
     w:SetScript("OnClick", w.__onclick)
     w:SetScript("OnEnter", w.__onenter)
     w:SetScript("OnLeave", w.__onleave)
@@ -305,7 +376,6 @@ end
 
 local function RefreshSpecTabs()
   local spec = (state.mode ~= "racial") and (FreeLearnSpecs and FreeLearnSpecs[state.cls])
-  if state.mode == "other" then spec = nil end
   for i, t in ipairs(specTabs) do
     if spec then
       t:Show()
@@ -320,7 +390,6 @@ local function SetupTabs(f)
   local order = FreeLearnClassOrder or {}
   local items = {}
   for _, c in ipairs(order) do items[#items + 1] = { kind = "class", cls = c } end
-  items[#items + 1] = { kind = "other" }
   items[#items + 1] = { kind = "racial" }
   local n = #items
   for i, it in ipairs(items) do
@@ -335,8 +404,6 @@ local function SetupTabs(f)
       local tag = FreeLearnClassTag and FreeLearnClassTag[it.cls]
       local loc = LOCALIZED_CLASS_NAMES_MALE and tag and LOCALIZED_CLASS_NAMES_MALE[tag]
       t.fs:SetText(loc or tag or ("C" .. it.cls))
-    elseif it.kind == "other" then
-      t.fs:SetText(L.other)
     else
       t.fs:SetText(L.racial)
     end
@@ -368,7 +435,6 @@ local function SetupTabs(f)
     end
     myClass = map and map[token]
   end
-  state.mineCls = myClass
   state.cls = myClass or order[1]
   for i, it in ipairs(items) do
     if it.kind == "class" and it.cls == state.cls then f.defaultTab = tabs[i] end
@@ -501,8 +567,9 @@ end
 local boot = CreateFrame("Frame")
 boot:RegisterEvent("ADDON_LOADED")
 boot:RegisterEvent("PLAYER_LEVEL_UP") -- 升级后重刷红/绿等级标示
+boot:RegisterEvent("SPELLS_CHANGED")   -- 学习/遗忘后客户端技能书同步 → 重刷灰/彩与 rank 进度
 boot:SetScript("OnEvent", function(self, ev, name)
-  if ev == "PLAYER_LEVEL_UP" then
+  if ev == "PLAYER_LEVEL_UP" or ev == "SPELLS_CHANGED" then
     if frame and frame:IsShown() and frame.Update then frame.Update() end
     return
   end
