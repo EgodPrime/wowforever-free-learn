@@ -22,8 +22,8 @@
 
 - **职业技能页**（9 职业页签）：训练师技能（ReqLevel 1-60）+ 单职业初始技(Lv1)，
   **种族技能已从职业页剥离**（v3 修复的 bug）
-- **种族技能页**（「种族技能」页签）：按种族分节的种族/通用技能
-  （攻击/投掷/影遁/战争践踏/石像形态/感知…），右栏隐藏、左栏全宽
+- **种族技能页**（「种族技能」页签）：种族/通用技能**去重拉通展示，不分种族**
+  （攻击/投掷/影遁/战争践踏/石像形态/感知…共 20 个，避免各族重复）
 - **专精分节页签**：右栏表头内 3 个页签（如 武器/狂怒/防护）点击切换，
   不再纵向拉通所有专精
 - **交互**：左键 `.learn`，右键 `.unlearn`，点击后 0.5s 刷新灰/彩状态
@@ -56,15 +56,15 @@ talents 465/467 —— 所有进面板的法术服务器都认。
 
 ```lua
 FreeLearnData    = { [class] = { [level] = {spell,...} } }        -- 职业技能页
-FreeLearnRacial  = { {race=N, spells={spell,...}}, ... }          -- 种族技能页
-FreeLearnRaceNames = { [raceId] = "中文名" }                       -- 种族分节标题
+FreeLearnRacial  = {spell,...}                                -- 种族技能页(去重拉通)
+FreeLearnRaceNames = {}                                       -- 不再分种族, 空表兼容
 FreeLearnSpecs   = { [class] = { names={3 专精名}, nodes={{spell,specIdx,lv}} } }
 ```
 
 | 栏 | 来源 | 量 |
 |---|---|---|
 | 职业技能 | `world.trainer_spell` × `trainer_class` + 单职业 `playercreateinfo_action` | 1,446（trainer 1419 + starter 合并） |
-| 种族技能 | `playercreateinfo_action` 跨职业法术按 race 归组 | 36 条 / 11 有种族技的种族 |
+| 种族技能 | `playercreateinfo_action` 跨职业法术**去重**拉通 | 20 个（原 184 条目去重后） |
 | 专精 | `Polestar/Talents/Builds.lua`（Forever trait tables） | 465 nodes / 9 职业 × 3 专精 |
 | 验证 | 控制台 `.lookup spell id` = 服务端存在性判据 | 全量 |
 
@@ -84,8 +84,6 @@ FreeLearnSpecs   = { [class] = { names={3 专精名}, nodes={{spell,specIdx,lv}}
 
 - [ ] 职业资源转换（战士怒气→法力等，跨职业技能的施放前提）——**用户决定单独处理**
 - [ ] 制造/通用技能（trainer_class=0）未收录，可作「通用」分节
-- [ ] 种族名 35/36/37/52/70/84/85 等现代种族缺中文名（ChrRaces.db2 行数据变长未解，
-      fallback 显示「种族NN」）；24 个经典/常用种族名已内置
 
 ## 已知坑（本客户端 1.60.1.71139）
 

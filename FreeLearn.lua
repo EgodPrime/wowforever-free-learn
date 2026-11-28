@@ -90,15 +90,11 @@ local state = { cls = nil, mode = "class", spec = 1, lrows = {}, rrows = {}, lof
 local function BuildLeftRows()
   local lrows = {}
   if state.mode == "racial" then
-    -- 按种族分节
-    for _, entry in ipairs(FreeLearnRacial or {}) do
-      local name = (FreeLearnRaceNames and FreeLearnRaceNames[entry.race]) or ("种族" .. entry.race)
-      lrows[#lrows + 1] = { header = name }
-      local sp = {}
-      for i = 1, #entry.spells do sp[i] = entry.spells[i] end
-      table.sort(sp)
-      for _, id in ipairs(sp) do lrows[#lrows + 1] = { spell = id, lv = "-" } end
-    end
+    -- 去重拉通, 无分节 (自由学习精神, 避免种族重复)
+    local sp = {}
+    for i, id in ipairs(FreeLearnRacial or {}) do sp[i] = id end
+    table.sort(sp)
+    for _, id in ipairs(sp) do lrows[#lrows + 1] = { spell = id, lv = "-" } end
   elseif state.mode == "other" then
     local mine = state.mineCls
     for _, cls in ipairs(FreeLearnClassOrder or {}) do
