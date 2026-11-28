@@ -1,9 +1,10 @@
--- FreeLearn v2 — 自由职业学习面板 (egod's Free Learn)
+-- FreeLearn v3 — 自由职业学习面板 (egod's Free Learn)
 -- 命令: /efl (/freelearn /fl) 开关
--- 布局: 顶部职业页签 -> 左栏 技能(初始+训练师) | 右栏 专精(天赋树授予法术)
--- 交互: 左键=学习(.learn), 右键=遗忘(.unlearn), 未学会图标灰色, 点击后0.5s刷新
--- 数据: FreeLearnData.lua (左: lv->spell; 右: {spell, specIdx, lv}) 名字图标运行时取
--- TODO: 职业资源转换(怒气->法力) —— 单独议题
+-- 顶部页签: 9职业 + 其它职业 + 种族技能
+--   职业页: 左=该职业技能(训练师+初始, 种族技已剔除) | 右=专精分节页签(3个)切换天赋授予法术
+--   种族技能页: 左=按种族分节的种族/通用技能(攻击/投掷/影遁…), 右栏隐藏
+-- 交互: 左键=学习(.learn), 右键=遗忘(.unlearn), 未学会图标灰色, 0.5s 后刷新
+-- 数据: FreeLearnData.lua (全部经控制台 .lookup 验证服务器存在)
 local ADDON = ...
 
 local L = {}
@@ -11,17 +12,19 @@ if _G.GetLocale and GetLocale() == "zhCN" then
   L = {
     title = "自由学习", left = "技能", right = "专精", known = "已学会",
     hint = "左键学习 · 右键遗忘 · 滚轮翻看 · /efl 关闭",
-    other = "其它职业", empty = "此页没有技能", starter = "初始",
+    other = "其它职业", racial = "种族技能", empty = "此页没有技能",
+    allSpecs = "专精",
   }
 else
   L = {
     title = "Free Learn", left = "Spells", right = "Specs", known = "Known",
     hint = "Left-click learn · Right-click unlearn · Scroll · /efl closes",
-    other = "Other class", empty = "No spells", starter = "Starter",
+    other = "Other class", racial = "Racial", empty = "No spells",
+    allSpecs = "Spec",
   }
 end
 
-local ROW_H, TAB_H, HEAD_H = 26, 26, 22
+local ROW_H, TAB_H, HEAD_H = 26, 26, 24
 local VISIBLE = 16
 local COL_W = 342
 local frame
@@ -67,38 +70,89 @@ local function SendGM(msg)
 end
 
 --================ 状态 ================
-local state = { cls = nil, lrows = {}, rrows = {}, loff = 0, roff = 0 }
+-- mode: "class" | "other" | "racial"
+local state = { cls = nil, mode = "class", spec = 1, lrows = {}, rrows = {}, loff = 0, roff = 0 }
 
-local function BuildRows()
-  local cls = state.cls
-  -- 左栏: 职业技能 (level -> spells)
+local function BuildLeftRows()
   local lrows = {}
-  local d = FreeLearnData and FreeLearnData[cls]
-  if d then
-    local lvs = {}
-    for lv in pairs(d) do lvs[#lvs + 1] = lv end
-    table.sort(lvs)
-    for _, lv in ipairs(lvs) do
-      local sp = d[lv]
-      for i = 1, #sp do lrows[#lrows + 1] = { spell = sp[i], lv = lv } end
+  if state.mode == "racial" then
+    -- 按种族分节
+    for _, entry in ipairs(FreeLearnRacial or {}) do
+      local name = (FreeLearnRaceNames and FreeLearnRaceNames[entry.race]) or ("种族" .. entry.race)
+      lrows[#lrows + 1] = { header = name }
+      local sp = {}
+      for i = 1, #entry.spells do sp[i] = entry.spells[i] end
+      table.sort(sp)
+      for _, id in ipairs(sp) do lrows[#lrows + 1] = { spell = id, lv = "-" } end
     end
-  end
-  -- 右栏: 专精章节 + 天赋授予法术
-  local rrows = {}
-  local s = FreeLearnSpecs and FreeLearnSpecs[cls]
-  if s then
-    for si = 1, #s.names do
-      rrows[#rrows + 1] = { header = s.names[si] }
-      local sec = {}
-      for _, n in ipairs(s.nodes) do
-        if n[2] == si then sec[#sec + 1] = n end
+  elseif state.mode == "other" then
+    local mine = state.mineCls
+    for _, cls in ipairs(FreeLearnClassOrder or {}) do
+      if cls ~= mine then
+        local tag = FreeLearnClassTag and FreeLearnClassTag[cls] or "?"
+        local loc = LOCALIZED_CLASS_NAMES_MALE and LOCALIZED_CLASS_NAMES_MALE[tag]
+        lrows[#lrows + 1] = { header = loc or tag }
+        local d = FreeLearnData and FreeLearnData[cls]
+        if d then
+          local lvs = {}
+          for lv in pairs(d) do lvs[#lvs + 1] = lv end
+          table.sort(lvs)
+          for _, lv in ipairs(lvs) do
+            for i = 1, #d[lv] do lrows[#lrows + 1] = { spell = d[lv][i], lv = lv } end
+          end
+        end
       end
-      table.sort(sec, function(a, b) return a[3] < b[3] or (a[3] == b[3] and a[1] < b[1]) end)
-      for _, n in ipairs(sec) do rrows[#rrows + 1] = { spell = n[1], lv = n[3] } end
+    end
+  else
+    local d = FreeLearnData and FreeLearnData[state.cls]
+    if d then
+      local lvs = {}
+      for lv in pairs(d) do lvs[#lvs + 1] = lv end
+      table.sort(lvs)
+      for _, lv in ipairs(lvs) do
+        for i = 1, #d[lv] do lrows[#lrows + 1] = { spell = d[lv][i], lv = lv } end
+      end
     end
   end
-  state.lrows, state.rrows = lrows, rrows
-  state.loff, state.roff = 0, 0
+  state.lrows = lrows
+  state.loff = 0
+end
+
+local function BuildRightRows()
+  local rrows = {}
+  if state.mode == "racial" then
+    state.rrows = rrows
+    state.roff = 0
+    return
+  end
+  local si = state.spec
+  local spec = (state.mode == "other") and nil or (FreeLearnSpecs and FreeLearnSpecs[state.cls])
+  if state.mode == "other" then
+    -- 其它职业: 各职业天赋混排, 职业名做分节头
+    for _, cls in ipairs(FreeLearnClassOrder or {}) do
+      if cls ~= state.mineCls then
+        local tag = FreeLearnClassTag and FreeLearnClassTag[cls] or "?"
+        local loc = LOCALIZED_CLASS_NAMES_MALE and LOCALIZED_CLASS_NAMES_MALE[tag]
+        local s = FreeLearnSpecs and FreeLearnSpecs[cls]
+        if s then
+          rrows[#rrows + 1] = { header = loc or tag }
+          local sec = {}
+          for _, n in ipairs(s.nodes) do sec[#sec + 1] = n end
+          table.sort(sec, function(a, b) return a[3] < b[3] or (a[3] == b[3] and a[1] < b[1]) end)
+          for _, n in ipairs(sec) do rrows[#rrows + 1] = { spell = n[1], lv = n[3] } end
+        end
+      end
+    end
+  elseif spec then
+    local sec = {}
+    for _, n in ipairs(spec.nodes) do
+      if n[2] == si then sec[#sec + 1] = n end
+    end
+    table.sort(sec, function(a, b) return a[3] < b[3] or (a[3] == b[3] and a[1] < b[1]) end)
+    for _, n in ipairs(sec) do rrows[#rrows + 1] = { spell = n[1], lv = n[3] } end
+  end
+  state.rrows = rrows
+  state.roff = 0
 end
 
 --================ 行部件 ================
@@ -121,10 +175,10 @@ local function MakeRow(parent, index, col)
   b:SetHighlightTexture("Interface\\Buttons\\UI-Listbox-Highlight", "ADD")
   b:EnableMouseWheel(true)
   b:SetScript("OnMouseWheel", function(_, delta)
-    local key = (col == "L") and "loff" or "roff"
+    local offKey = (col == "L") and "loff" or "roff"
     local rows = (col == "L") and state.lrows or state.rrows
     local maxOff = math.max(0, #rows - VISIBLE)
-    state[key] = math.min(maxOff, math.max(0, state[key] - delta))
+    state[offKey] = math.min(maxOff, math.max(0, state[offKey] - delta))
     frame.Update()
   end)
   b:SetScript("OnEnter", function(self)
@@ -173,80 +227,106 @@ local function RefreshRow(w, r)
     w.name:SetText(SpellName(r.spell))
     w.name:SetTextColor(known and 1 or 0.62, known and 1 or 0.62, known and 1 or 0.62)
     w.lv:Show()
-    w.lv:SetText((known and "|cff00ff00" or "") .. tostring(r.lv) .. (known and "|r" or ""))
-    -- 恢复 click 脚本 (header 分支会移除)
+    local lv = tostring(r.lv)
+    if known and lv ~= "-" then lv = "|cff00ff00" .. lv .. "|r" end
+    w.lv:SetText(lv)
     w:SetScript("OnClick", w.__onclick)
     w:SetScript("OnEnter", w.__onenter)
     w:SetScript("OnLeave", w.__onleave)
   end
 end
 
---================ 列渲染 ================
-local function UpdateColumn(key, offKey, pool, rows)
-  local off = state[offKey]
-  for i = 1, VISIBLE do
-    RefreshRow(pool[i], rows[off + i])
-  end
-end
-
+--================ 渲染 ================
 local function Update()
   if not frame then return end
-  UpdateColumn("L", "loff", frame.lp, state.lrows)
-  UpdateColumn("R", "roff", frame.rp, state.rrows)
-  frame.pageText:SetText((state.loff + 1) .. "-" .. math.min(#state.lrows, state.loff + VISIBLE)
-    .. " / " .. #state.lrows .. "     " .. (state.roff + 1) .. "-" .. math.min(#state.rrows, state.roff + VISIBLE) .. " / " .. #state.rrows)
+  -- 栏显隐: 种族技能页只有左栏(全宽)
+  local racial = (state.mode == "racial")
+  if racial then
+    frame.lhead:SetWidth(716)
+    frame.lholder:SetWidth(716)
+    frame.rhead:Hide()
+    frame.rholder:Hide()
+  else
+    frame.lhead:SetWidth(COL_W)
+    frame.lholder:SetWidth(COL_W)
+    frame.rhead:Show()
+    frame.rholder:Show()
+  end
+  for i = 1, VISIBLE do
+    RefreshRow(frame.lp[i], state.lrows[state.loff + i])
+    RefreshRow(frame.rp[i], state.rrows[state.roff + i])
+  end
+  local lt = #state.lrows
+  local ltext = lt > 0 and ((state.loff + 1) .. "-" .. math.min(lt, state.loff + VISIBLE) .. " / " .. lt) or "0"
+  local rtext = ""
+  if not racial then
+    local rt = #state.rrows
+    rtext = "     " .. (rt > 0 and ((state.roff + 1) .. "-" .. math.min(rt, state.roff + VISIBLE) .. " / " .. rt) or "0")
+  end
+  frame.pageText:SetText(ltext .. rtext)
   frame.hint:SetText(L.hint)
 end
 
---================ 框体 ================
+frame_update_ref = Update
+
+--================ 顶部页签 + 专精分节页签 ================
+local tabs, specTabs = {}, {}
+
+local function SelectSpec(si)
+  state.spec = si
+  BuildRightRows()
+  for i, t in ipairs(specTabs) do
+    local on = (i == si)
+    t.fs:SetTextColor(on and 1 or 0.6, on and 0.85 or 0.6, on and 0.2 or 0.6)
+  end
+  Update()
+end
+
+local function RefreshSpecTabs()
+  local spec = (state.mode ~= "racial") and (FreeLearnSpecs and FreeLearnSpecs[state.cls])
+  if state.mode == "other" then spec = nil end
+  for i, t in ipairs(specTabs) do
+    if spec then
+      t:Show()
+      t.fs:SetText(spec.names[i] or ("?" .. i))
+    else
+      t:Hide()
+    end
+  end
+end
+
 local function SetupTabs(f)
-  local tabs = {}
   local order = FreeLearnClassOrder or {}
-  local n = #order + 1
-  for i = 1, n do
+  local items = {}
+  for _, c in ipairs(order) do items[#items + 1] = { kind = "class", cls = c } end
+  items[#items + 1] = { kind = "other" }
+  items[#items + 1] = { kind = "racial" }
+  local n = #items
+  for i, it in ipairs(items) do
     local t = CreateFrame("Button", nil, f)
-    t:SetSize(66, TAB_H)
-    t:SetPoint("TOPLEFT", f, "TOPLEFT", 8 + (i - 1) * 70, -10)
+    t:SetSize(64, TAB_H)
+    t:SetPoint("TOPLEFT", f, "TOPLEFT", 6 + (i - 1) * 65, -(30))
     t:SetNormalTexture("")
     t:SetHighlightTexture("Interface\\Buttons\\UI-Listbox-Highlight", "ADD")
     t.fs = t:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     t.fs:SetPoint("CENTER")
-    if i <= #order then
-      local tag = FreeLearnClassTag and FreeLearnClassTag[order[i]]
+    if it.kind == "class" then
+      local tag = FreeLearnClassTag and FreeLearnClassTag[it.cls]
       local loc = LOCALIZED_CLASS_NAMES_MALE and tag and LOCALIZED_CLASS_NAMES_MALE[tag]
-      t.fs:SetText(loc or tag or ("C" .. order[i]))
-    else
+      t.fs:SetText(loc or tag or ("C" .. it.cls))
+    elseif it.kind == "other" then
       t.fs:SetText(L.other)
+    else
+      t.fs:SetText(L.racial)
     end
     t:SetScript("OnClick", function()
-      if i <= #order then state.cls = order[i] else state.cls = "OTHER" end
-      if state.cls == "OTHER" then
-        local mine = state.mineCls
-        local lrows, rrows = {}, {}
-        for cls, byLv in pairs(FreeLearnData) do
-          if cls ~= mine then
-            for lv, sp in pairs(byLv) do
-              for j = 1, #sp do lrows[#lrows + 1] = { spell = sp[j], lv = lv, cls = cls } end
-            end
-          end
-        end
-        for cls, s in pairs(FreeLearnSpecs) do
-          if cls ~= mine then
-            local tag = FreeLearnClassTag[cls] or "?"
-            local loc = LOCALIZED_CLASS_NAMES_MALE and LOCALIZED_CLASS_NAMES_MALE[tag]
-            rrows[#rrows + 1] = { header = loc or tag }
-            local sec = {}
-            for _, nn in ipairs(s.nodes) do sec[#sec + 1] = nn end
-            table.sort(sec, function(a, b) return a[3] < b[3] or (a[3] == b[3] and a[1] < b[1]) end)
-            for _, nn in ipairs(sec) do rrows[#rrows + 1] = { spell = nn[1], lv = nn[3] } end
-          end
-        end
-        state.lrows, state.rrows = lrows, rrows
-        state.loff, state.roff = 0, 0
-      else
-        BuildRows()
-      end
-      Update()
+      state.mode = it.kind
+      if it.kind == "class" then state.cls = it.cls end
+      state.spec = 1
+      BuildLeftRows()
+      BuildRightRows()
+      RefreshSpecTabs()
+      SelectSpec(1)
       for _, x in ipairs(tabs) do
         local on = x == t
         x.fs:SetTextColor(on and 1 or 0.7, on and 0.85 or 0.7, on and 0.2 or 0.7)
@@ -268,17 +348,18 @@ local function SetupTabs(f)
     myClass = map and map[token]
   end
   state.mineCls = myClass
-  local def = 1
-  for i, c in ipairs(order) do if c == myClass then def = i end end
-  state.cls = order[def] or order[1]
-  f.defaultTab = tabs[def]
+  state.cls = myClass or order[1]
+  for i, it in ipairs(items) do
+    if it.kind == "class" and it.cls == state.cls then f.defaultTab = tabs[i] end
+  end
 end
 
+--================ 框体 ================
 local function BuildFrame()
   if frame then return frame, false end
   frame = CreateFrame("Frame", "FreeLearnFrame", UIParent)
   frame:Hide()
-  frame:SetSize(732, 540)
+  frame:SetSize(732, 560)
   frame:SetPoint("CENTER")
   frame:SetMovable(true)
   frame:EnableMouse(true)
@@ -294,7 +375,7 @@ local function BuildFrame()
   bg:SetBackdrop({ bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background", edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border", tile = true, tileSize = 32, edgeSize = 32, insets = { left = 8, right = 8, top = 8, bottom = 8 } })
 
   local title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-  title:SetPoint("TOP", 0, -12)
+  title:SetPoint("TOP", 0, -8)
   title:SetText(L.title)
 
   local close = CreateFrame("Button", nil, frame, "UIPanelCloseButton")
@@ -302,8 +383,8 @@ local function BuildFrame()
 
   SetupTabs(frame)
 
-  -- 双栏表头
-  local yTop = -(10 + TAB_H + 6)
+  -- 双栏表头 (y: 标题-8..-24, 页签-30..-56)
+  local yTop = -(56 + 6)
   local function mkHead(x, text)
     local h = CreateFrame("Frame", nil, frame, "BackdropTemplate")
     h:SetPoint("TOPLEFT", x, yTop)
@@ -314,8 +395,21 @@ local function BuildFrame()
     fs:SetText(text)
     return h
   end
-  mkHead(8, L.left)
-  mkHead(8 + COL_W + 24, L.right)
+  frame.lhead = mkHead(8, L.left)
+  frame.rhead = mkHead(8 + COL_W + 24, L.right)
+
+  -- 专精分节页签 (放右栏表头内, 右对齐)
+  for i = 1, 3 do
+    local t = CreateFrame("Button", nil, frame.rhead)
+    t:SetSize(58, HEAD_H)
+    t:SetPoint("RIGHT", frame.rhead, "RIGHT", -(3 - i) * 59 - 2, 0)
+    t:SetNormalTexture("")
+    t:SetHighlightTexture("Interface\\Buttons\\UI-Listbox-Highlight", "ADD")
+    t.fs = t:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    t.fs:SetPoint("CENTER")
+    t:SetScript("OnClick", function() SelectSpec(i) end)
+    specTabs[i] = t
+  end
 
   -- 双栏列表
   local listTop = yTop - HEAD_H - 2
@@ -336,19 +430,18 @@ local function BuildFrame()
       local b = MakeRow(holder, i, key)
       b:SetPoint("TOPLEFT", 0, -(i - 1) * ROW_H)
       b:SetPoint("TOPRIGHT", 0, -(i - 1) * ROW_H)
-      -- 保存脚本引用供 RefreshRow 恢复 (header 分支移除后)
       b.__onclick = b:GetScript("OnClick")
       b.__onenter = b:GetScript("OnEnter")
       b.__onleave = b:GetScript("OnLeave")
       pool[i] = b
     end
-    return pool
+    return holder, pool
   end
-  frame.lp = mkList(8, "L")
-  frame.rp = mkList(8 + COL_W + 24, "R")
+  frame.lholder, frame.lp = mkList(8, "L")
+  frame.rholder, frame.rp = mkList(8 + COL_W + 24, "R")
   frame.Update = Update
 
-  -- 底部: 状态行 + 提示
+  -- 底部
   frame.pageText = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
   frame.pageText:SetPoint("BOTTOM", 0, 30)
   frame.pageText:SetTextColor(0.7, 0.7, 0.7)
@@ -357,8 +450,9 @@ local function BuildFrame()
   frame.hint:SetTextColor(0.6, 0.9, 0.6)
 
   frame:SetScript("OnShow", function()
-    BuildRows()
-    Update()
+    BuildLeftRows()
+    BuildRightRows()
+    RefreshSpecTabs()
     if frame.defaultTab then frame.defaultTab:Click() end
   end)
 
@@ -374,9 +468,6 @@ SlashCmdList["FREELEARN"] = function()
     local f, justBuilt = BuildFrame()
     if justBuilt or not f:IsShown() then
       f:Show()
-      BuildRows()
-      if f.defaultTab then f.defaultTab:Click() end
-      Update()
     else
       f:Hide()
     end
@@ -391,9 +482,10 @@ boot:RegisterEvent("ADDON_LOADED")
 boot:SetScript("OnEvent", function(self, ev, name)
   if name ~= ADDON then return end
   self:UnregisterEvent("ADDON_LOADED")
-  if not FreeLearnData or not FreeLearnSpecs then
+  if not FreeLearnData or not FreeLearnRacial or not FreeLearnSpecs then
     if DEFAULT_CHAT_FRAME then
-      DEFAULT_CHAT_FRAME:AddMessage("|cffff4444FreeLearn: 数据文件未加载 (Data=" .. tostring(FreeLearnData) .. " Specs=" .. tostring(FreeLearnSpecs) .. ")")
+      DEFAULT_CHAT_FRAME:AddMessage("|cffff4444FreeLearn: 数据未加载 (Data=" .. tostring(FreeLearnData) ..
+        " Racial=" .. tostring(FreeLearnRacial) .. " Specs=" .. tostring(FreeLearnSpecs) .. ")")
     end
   end
 end)
