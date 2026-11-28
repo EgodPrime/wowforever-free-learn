@@ -1,53 +1,32 @@
--- FreeLearn — 自由职业学习面板
--- 命令: /freelearn 开关面板
--- 学习/遗忘 = GM 命令 /.learn <id> /.unlearn <id> (账号 SecurityLevel 3 已含权限 417/429)
--- 目录数据: FreeLearnData.lua (职业 -> 等级 -> {法术ID}, 1441 条, 来自训练师数据)
--- 设计: 新面板, 不替换原版专精天赋界面; 按职业分页 + 按原版等级需求排列;
---       职业资源不匹配(战士怒气/法师无怒气)是已知 TODO, 不在此面板处理。
+-- FreeLearn v2 — 自由职业学习面板 (egod's Free Learn)
+-- 命令: /efl (/freelearn /fl) 开关
+-- 布局: 顶部职业页签 -> 左栏 技能(初始+训练师) | 右栏 专精(天赋树授予法术)
+-- 交互: 左键=学习(.learn), 右键=遗忘(.unlearn), 未学会图标灰色, 点击后0.5s刷新
+-- 数据: FreeLearnData.lua (左: lv->spell; 右: {spell, specIdx, lv}) 名字图标运行时取
+-- TODO: 职业资源转换(怒气->法力) —— 单独议题
 local ADDON = ...
+
 local L = {}
-do
-  local g = getmetatable and getmetatable("") and getmetatable("").__index
-  if _G.GetLocale and GetLocale() == "zhCN" then
-    L.title = "自由学习"
-    L.learning = "正在学习"
-    L.unlearning = "正在遗忘"
-    L.otherClass = "其它职业"
-    L.icon = "图标"
-    L.name = "名称"
-    L.level = "等级"
-    L.state = "状态"
-    L.action = "操作"
-    L.known = "已学会"
-    L.tipLearn = "点击学习此技能"
-    L.tipUnlearn = "点击遗忘此技能"
-    L.hint = "点击行学习 / 点击右侧按钮遗忘; 再次输入 /efl 关闭"
-    L.empty = "此页没有技能"
-    L.noGM = "警告: 你的账号没有 .learn 权限, 学习将失败"
-  else
-    L.title = "Free Learn"
-    L.learning = "Learning"
-    L.unlearning = "Unlearning"
-    L.otherClass = "Other class"
-    L.icon = "Icon"
-    L.name = "Name"
-    L.level = "Lv"
-    L.state = "State"
-    L.action = "Action"
-    L.known = "Known"
-    L.tipLearn = "Click to learn"
-    L.tipUnlearn = "Click to unlearn"
-    L.hint = "Click a row to learn / button to unlearn; /efl closes"
-    L.empty = "No spells on this page"
-    L.noGM = "Warning: your account lacks .learn, learning will fail"
-  end
+if _G.GetLocale and GetLocale() == "zhCN" then
+  L = {
+    title = "自由学习", left = "技能", right = "专精", known = "已学会",
+    hint = "左键学习 · 右键遗忘 · 滚轮翻看 · /efl 关闭",
+    other = "其它职业", empty = "此页没有技能", starter = "初始",
+  }
+else
+  L = {
+    title = "Free Learn", left = "Spells", right = "Specs", known = "Known",
+    hint = "Left-click learn · Right-click unlearn · Scroll · /efl closes",
+    other = "Other class", empty = "No spells", starter = "Starter",
+  }
 end
 
-local ROW_H, HEAD_H, TAB_H = 26, 22, 26
-local PAGE = 16
+local ROW_H, TAB_H, HEAD_H = 26, 26, 22
+local VISIBLE = 16
+local COL_W = 342
 local frame
 
---================ 基础工具 ================
+--================ 工具 ================
 local function SpellName(id)
   if GetSpellInfo then
     local n = GetSpellInfo(id)
@@ -70,11 +49,16 @@ local function SpellIcon(id)
   end
 end
 local function IsKnown(id)
-  local ok, has = pcall(C_Spell and C_Spell.IsSpellKnown or IsSpellKnown, id)
-  return ok and has or false
+  if C_Spell and C_Spell.IsSpellKnown then
+    local ok, has = pcall(C_Spell.IsSpellKnown, id)
+    if ok then return has end
+  end
+  if IsSpellKnown then
+    local ok, has = pcall(IsSpellKnown, id)
+    if ok then return has end
+  end
+  return false
 end
-
--- 发 GM 命令: 服务器在聊天处理里拦截 "." 开头消息并执行 (发送者有 GM 权限即可), 不会广播给旁人
 local function SendGM(msg)
   local ok, err = pcall(SendChatMessage, msg, "SAY")
   if not ok and DEFAULT_CHAT_FRAME then
@@ -82,139 +66,147 @@ local function SendGM(msg)
   end
 end
 
-local function DoLearn(id)
-  SendGM(".learn " .. id)
-end
-local function DoUnlearn(id)
-  SendGM(".unlearn " .. id)
-end
-
 --================ 状态 ================
-local state = { cls = nil, page = 1, total = 1, rows = {} }
+local state = { cls = nil, lrows = {}, rrows = {}, loff = 0, roff = 0 }
 
-local function ClassTag(cls)
-  return (FreeLearnClassTag and FreeLearnClassTag[cls]) or (L.otherClass)
-end
-
-local function RebuildRows()
-  local rows = {}
-  local all = FreeLearnData and FreeLearnData[state.cls]
-  if all then
+local function BuildRows()
+  local cls = state.cls
+  -- 左栏: 职业技能 (level -> spells)
+  local lrows = {}
+  local d = FreeLearnData and FreeLearnData[cls]
+  if d then
     local lvs = {}
-    for lv in pairs(all) do lvs[#lvs + 1] = lv end
+    for lv in pairs(d) do lvs[#lvs + 1] = lv end
     table.sort(lvs)
     for _, lv in ipairs(lvs) do
-      local sp = all[lv]
-      for i = 1, #sp do rows[#rows + 1] = { id = sp[i], lv = lv, cls = state.cls } end
+      local sp = d[lv]
+      for i = 1, #sp do lrows[#lrows + 1] = { spell = sp[i], lv = lv } end
     end
   end
-  -- 其它职业技能(跨职业学习是本面板的核心自由): 追加到末尾, 标记原职业
-  -- 注: 先只做本职业页, 跨职业页 = 「其它职业」tab, 见 SetupTabs
-  state.rows = rows
-  state.total = math.max(1, math.ceil(#rows / PAGE))
-  if state.page > state.total then state.page = 1 end
-end
-
---================ 行渲染 ================
-local function GetRow(i)
-  local r = state.rows[i]
-  if not r then return end
-  local offset = (state.page - 1) * PAGE
-  return state.rows[offset + i]
-end
-
-local function RefreshRow(btn)
-  local i = btn.index
-  local r = GetRow(i)
-  if not r then btn:Hide() return end
-  btn:Show()
-  btn.spell = r
-  local known = IsKnown(r.id)
-  btn.icon:SetTexture(SpellIcon(r.id) or "Interface\\Icons\\INV_Misc_QuestionMark")
-  btn.name:SetText(SpellName(r.id) .. (r.cls ~= state.cls and ("  |cff888888[" .. ClassTag(r.cls) .. "]|r") or ""))
-  btn.lv:SetText(tostring(r.lv))
-  if known then
-    btn.state:SetText("|cff00ff00" .. L.known .. "|r")
-    btn.act:SetText("遗忘")
-    btn.act.enabled = true
-  else
-    btn.state:SetText("")
-    btn.act:SetText("学习")
-    btn.act.enabled = true
-  end
-  btn:SetScript("OnEnter", function(self)
-    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-    pcall(GameTooltip.SetSpellByID, GameTooltip, r.id)
-    if not known then
-      GameTooltip:AddLine(L.tipLearn, 0.6, 1, 0.6)
-    else
-      GameTooltip:AddLine(L.tipUnlearn, 1, 0.6, 0.6)
+  -- 右栏: 专精章节 + 天赋授予法术
+  local rrows = {}
+  local s = FreeLearnSpecs and FreeLearnSpecs[cls]
+  if s then
+    for si = 1, #s.names do
+      rrows[#rrows + 1] = { header = s.names[si] }
+      local sec = {}
+      for _, n in ipairs(s.nodes) do
+        if n[2] == si then sec[#sec + 1] = n end
+      end
+      table.sort(sec, function(a, b) return a[3] < b[3] or (a[3] == b[3] and a[1] < b[1]) end)
+      for _, n in ipairs(sec) do rrows[#rrows + 1] = { spell = n[1], lv = n[3] } end
     end
-    GameTooltip:Show()
-  end)
-  btn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  end
+  state.lrows, state.rrows = lrows, rrows
+  state.loff, state.roff = 0, 0
 end
 
-local function UpdateList()
-  if not frame or not frame.rows then return end
-  for i = 1, PAGE do RefreshRow(frame.rows[i]) end
-  if frame.pageText then frame.pageText:SetText(state.page .. "/" .. state.total) end
-  if frame.hint then frame.hint:SetText(L.hint) end
-end
-
-local function GoPage(delta)
-  local p = state.page + delta
-  if p < 1 then p = state.total end
-  if p > state.total then p = 1 end
-  state.page = p
-  UpdateList()
-end
-
---================ 框体 ================
-local function CreateRow(parent, i)
+--================ 行部件 ================
+local function MakeRow(parent, index, col)
   local b = CreateFrame("Button", nil, parent)
   b:SetHeight(ROW_H)
-  b.index = i
+  b.index, b.col = index, col
   b.icon = b:CreateTexture(nil, "ARTWORK")
-  b.icon:SetSize(20, 20)
-  b.icon:SetPoint("LEFT", 4, 0)
+  b.icon:SetSize(22, 22)
+  b.icon:SetPoint("LEFT", 2, 0)
   b.name = b:CreateFontString(nil, "OVERLAY", "GameFontNormal")
   b.name:SetPoint("LEFT", b.icon, "RIGHT", 6, 0)
-  b.name:SetWidth(230)
   b.name:SetWordWrap(false)
   b.lv = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-  b.lv:SetPoint("LEFT", b, "LEFT", 330, 0)
-  b.state = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-  b.state:SetPoint("LEFT", b, "LEFT", 385, 0)
-  b.act = CreateFrame("Button", nil, b, "UIPanelButtonTemplate")
-  b.act:SetSize(52, 20)
-  b.act:SetPoint("RIGHT", -4, 0)
-  b.act:SetScript("OnClick", function()
-    local r = b.spell
-    if not r then return end
-    if IsKnown(r.id) then DoUnlearn(r.id) else DoLearn(r.id) end
-    C_Timer.After(0.5, UpdateList)
-  end)
+  b.lv:SetPoint("RIGHT", -6, 0)
+  b.header = b:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  b.header:SetPoint("LEFT", 6, 0)
+  b.header:SetTextColor(1, 0.82, 0)
+  b:RegisterForClicks("LeftButtonUp", "RightButtonUp") -- 默认只注册左键, 右键必须显式
   b:SetHighlightTexture("Interface\\Buttons\\UI-Listbox-Highlight", "ADD")
-  b:SetScript("OnClick", function()
-    local r = b.spell
-    if not r then return end
-    if IsKnown(r.id) then DoUnlearn(r.id) else DoLearn(r.id) end
-    C_Timer.After(0.5, UpdateList)
+  b:EnableMouseWheel(true)
+  b:SetScript("OnMouseWheel", function(_, delta)
+    local key = (col == "L") and "loff" or "roff"
+    local rows = (col == "L") and state.lrows or state.rrows
+    local maxOff = math.max(0, #rows - VISIBLE)
+    state[key] = math.min(maxOff, math.max(0, state[key] - delta))
+    frame.Update()
   end)
-  -- 列分隔线
-  b:EnableMouse(true)
+  b:SetScript("OnEnter", function(self)
+    local r = self.row
+    if not r or not r.spell then return end
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    pcall(GameTooltip.SetSpellByID, GameTooltip, r.spell)
+    GameTooltip:AddLine(L.hint, 0.7, 0.7, 0.7)
+    GameTooltip:Show()
+  end)
+  b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  -- 统一点击: 左键=学习, 右键=遗忘 (OnClick 只挂一处, 避免右键双发)
+  b:SetScript("OnClick", function(self, mouseBtn)
+    local r = self.row
+    if not r or not r.spell then return end
+    if mouseBtn == "RightButton" then
+      SendGM(".unlearn " .. r.spell)
+    else
+      SendGM(".learn " .. r.spell)
+    end
+    C_Timer.After(0.5, frame.Update)
+  end)
   return b
 end
 
+local function RefreshRow(w, r)
+  w.row = r
+  if not r then w:Hide() return end
+  w:Show()
+  if r.header then
+    w.icon:Hide()
+    w.name:Hide()
+    w.lv:Hide()
+    w.header:SetText("— " .. r.header .. " —")
+    w.header:Show()
+    w:SetScript("OnClick", nil)
+    w:SetScript("OnEnter", nil)
+    w:SetScript("OnLeave", nil)
+  else
+    w.header:Hide()
+    local known = IsKnown(r.spell)
+    w.icon:Show()
+    w.icon:SetTexture(SpellIcon(r.spell) or "Interface\\Icons\\INV_Misc_QuestionMark")
+    w.icon:SetDesaturated(not known)
+    w.name:Show()
+    w.name:SetText(SpellName(r.spell))
+    w.name:SetTextColor(known and 1 or 0.62, known and 1 or 0.62, known and 1 or 0.62)
+    w.lv:Show()
+    w.lv:SetText((known and "|cff00ff00" or "") .. tostring(r.lv) .. (known and "|r" or ""))
+    -- 恢复 click 脚本 (header 分支会移除)
+    w:SetScript("OnClick", w.__onclick)
+    w:SetScript("OnEnter", w.__onenter)
+    w:SetScript("OnLeave", w.__onleave)
+  end
+end
+
+--================ 列渲染 ================
+local function UpdateColumn(key, offKey, pool, rows)
+  local off = state[offKey]
+  for i = 1, VISIBLE do
+    RefreshRow(pool[i], rows[off + i])
+  end
+end
+
+local function Update()
+  if not frame then return end
+  UpdateColumn("L", "loff", frame.lp, state.lrows)
+  UpdateColumn("R", "roff", frame.rp, state.rrows)
+  frame.pageText:SetText((state.loff + 1) .. "-" .. math.min(#state.lrows, state.loff + VISIBLE)
+    .. " / " .. #state.lrows .. "     " .. (state.roff + 1) .. "-" .. math.min(#state.rrows, state.roff + VISIBLE) .. " / " .. #state.rrows)
+  frame.hint:SetText(L.hint)
+end
+
+--================ 框体 ================
 local function SetupTabs(f)
   local tabs = {}
   local order = FreeLearnClassOrder or {}
-  local n = #order + 1 -- +1 = 其它职业
+  local n = #order + 1
   for i = 1, n do
     local t = CreateFrame("Button", nil, f)
-    t:SetSize(54, TAB_H)
-    t:SetPoint("TOPLEFT", f, "TOPLEFT", 10 + (i - 1) * 54, -HEAD_H - 4)
+    t:SetSize(66, TAB_H)
+    t:SetPoint("TOPLEFT", f, "TOPLEFT", 8 + (i - 1) * 70, -10)
     t:SetNormalTexture("")
     t:SetHighlightTexture("Interface\\Buttons\\UI-Listbox-Highlight", "ADD")
     t.fs = t:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
@@ -222,35 +214,39 @@ local function SetupTabs(f)
     if i <= #order then
       local tag = FreeLearnClassTag and FreeLearnClassTag[order[i]]
       local loc = LOCALIZED_CLASS_NAMES_MALE and tag and LOCALIZED_CLASS_NAMES_MALE[tag]
-      t.fs:SetText(loc or tag or ("C" .. tostring(order[i])))
+      t.fs:SetText(loc or tag or ("C" .. order[i]))
     else
-      t.fs:SetText(L.otherClass)
+      t.fs:SetText(L.other)
     end
     t:SetScript("OnClick", function()
-      if i <= #order then
-        state.cls = order[i]
-      else
-        state.cls = "OTHER"
-      end
-      state.page = 1
-      -- 其它职业 = 所有非本职业法术合并 (跨职业是自由学的核心)
+      if i <= #order then state.cls = order[i] else state.cls = "OTHER" end
       if state.cls == "OTHER" then
-        local rows = {}
         local mine = state.mineCls
+        local lrows, rrows = {}, {}
         for cls, byLv in pairs(FreeLearnData) do
           if cls ~= mine then
             for lv, sp in pairs(byLv) do
-              for j = 1, #sp do rows[#rows + 1] = { id = sp[j], lv = lv, cls = cls } end
+              for j = 1, #sp do lrows[#lrows + 1] = { spell = sp[j], lv = lv, cls = cls } end
             end
           end
         end
-        table.sort(rows, function(a, b) return a.lv < b.lv end)
-        state.rows = rows
-        state.total = math.max(1, math.ceil(#rows / PAGE))
+        for cls, s in pairs(FreeLearnSpecs) do
+          if cls ~= mine then
+            local tag = FreeLearnClassTag[cls] or "?"
+            local loc = LOCALIZED_CLASS_NAMES_MALE and LOCALIZED_CLASS_NAMES_MALE[tag]
+            rrows[#rrows + 1] = { header = loc or tag }
+            local sec = {}
+            for _, nn in ipairs(s.nodes) do sec[#sec + 1] = nn end
+            table.sort(sec, function(a, b) return a[3] < b[3] or (a[3] == b[3] and a[1] < b[1]) end)
+            for _, nn in ipairs(sec) do rrows[#rrows + 1] = { spell = nn[1], lv = nn[3] } end
+          end
+        end
+        state.lrows, state.rrows = lrows, rrows
+        state.loff, state.roff = 0, 0
       else
-        RebuildRows()
+        BuildRows()
       end
-      UpdateList()
+      Update()
       for _, x in ipairs(tabs) do
         local on = x == t
         x.fs:SetTextColor(on and 1 or 0.7, on and 0.85 or 0.7, on and 0.2 or 0.7)
@@ -259,7 +255,7 @@ local function SetupTabs(f)
     tabs[i] = t
   end
   f.tabs = tabs
-  -- 默认选中: 玩家自己职业
+  -- 默认选自己的职业
   local myClass = nil
   if UnitClass then
     local _, token = UnitClass("player")
@@ -275,25 +271,14 @@ local function SetupTabs(f)
   local def = 1
   for i, c in ipairs(order) do if c == myClass then def = i end end
   state.cls = order[def] or order[1]
-  frame.defaultTab = tabs[def]
-end
-
--- 显式初始化 (幂等): 不依赖 OnShow 时序 —— CreateFrame 默认可见, Show() 可能不触发 OnShow
-local function InitPanel()
-  if not frame or not frame.rows then return end
-  RebuildRows()
-  UpdateList()
-  if frame.defaultTab then frame.defaultTab:Click() end
-  if #state.rows == 0 and DEFAULT_CHAT_FRAME then
-    DEFAULT_CHAT_FRAME:AddMessage("|cffff4444FreeLearn: 数据为空 (FreeLearnData=" .. tostring(FreeLearnData) .. ", cls=" .. tostring(state.cls) .. ")|r")
-  end
+  f.defaultTab = tabs[def]
 end
 
 local function BuildFrame()
   if frame then return frame, false end
   frame = CreateFrame("Frame", "FreeLearnFrame", UIParent)
-  frame:Hide() -- 创建即隐藏, 否则 Show() 不触发 OnShow
-  frame:SetSize(560, 560)
+  frame:Hide()
+  frame:SetSize(732, 540)
   frame:SetPoint("CENTER")
   frame:SetMovable(true)
   frame:EnableMouse(true)
@@ -309,7 +294,7 @@ local function BuildFrame()
   bg:SetBackdrop({ bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background", edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border", tile = true, tileSize = 32, edgeSize = 32, insets = { left = 8, right = 8, top = 8, bottom = 8 } })
 
   local title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-  title:SetPoint("TOP", 0, -14)
+  title:SetPoint("TOP", 0, -12)
   title:SetText(L.title)
 
   local close = CreateFrame("Button", nil, frame, "UIPanelCloseButton")
@@ -317,46 +302,65 @@ local function BuildFrame()
 
   SetupTabs(frame)
 
-  -- 表头
-  local head = CreateFrame("Frame", nil, frame, "BackdropTemplate") -- 必须带模板, 否则 SetBackdrop 为 nil
-  head:SetPoint("TOPLEFT", 10, -HEAD_H - 4 - TAB_H - 4)
-  head:SetPoint("TOPRIGHT", -10, -HEAD_H - 4 - TAB_H - 4)
-  head:SetHeight(HEAD_H)
-  head:SetBackdrop({ bgFile = "Interface\\Buttons\\UI-Listbox-Background" })
-  local h1 = head:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall"); h1:SetPoint("LEFT", 4, 0); h1:SetText(L.icon)
-  local h2 = head:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall"); h2:SetPoint("LEFT", 30, 0); h2:SetText(L.name)
-  local h3 = head:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall"); h3:SetPoint("LEFT", 330, 0); h3:SetText(L.level)
-  local h4 = head:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall"); h4:SetPoint("LEFT", 385, 0); h4:SetText(L.state)
-  local h5 = head:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall"); h5:SetPoint("RIGHT", -34, 0); h5:SetText(L.action)
-
-  -- 列表行
-  local list = CreateFrame("Frame", nil, frame)
-  list:SetPoint("TOPLEFT", 10, -HEAD_H - 4 - TAB_H - 4 - HEAD_H - 2)
-  list:SetSize(540, PAGE * ROW_H)
-  frame.rows = {}
-  for i = 1, PAGE do
-    local b = CreateRow(list, i)
-    b:SetPoint("TOPLEFT", 0, -(i - 1) * ROW_H)
-    b:SetPoint("TOPRIGHT", 0, -(i - 1) * ROW_H)
-    frame.rows[i] = b
+  -- 双栏表头
+  local yTop = -(10 + TAB_H + 6)
+  local function mkHead(x, text)
+    local h = CreateFrame("Frame", nil, frame, "BackdropTemplate")
+    h:SetPoint("TOPLEFT", x, yTop)
+    h:SetSize(COL_W, HEAD_H)
+    h:SetBackdrop({ bgFile = "Interface\\Buttons\\UI-Listbox-Background" })
+    local fs = h:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    fs:SetPoint("LEFT", 8, 0)
+    fs:SetText(text)
+    return h
   end
+  mkHead(8, L.left)
+  mkHead(8 + COL_W + 24, L.right)
 
-  -- 翻页
-  local prev = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
-  prev:SetSize(80, 22); prev:SetText("上一页")
-  prev:SetPoint("BOTTOMLEFT", 14, 12)
-  prev:SetScript("OnClick", function() GoPage(-1) end)
-  local nextb = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
-  nextb:SetSize(80, 22); nextb:SetText("下一页")
-  nextb:SetPoint("BOTTOMRIGHT", -14, 12)
-  nextb:SetScript("OnClick", function() GoPage(1) end)
-  frame.pageText = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-  frame.pageText:SetPoint("BOTTOM", 0, 16)
+  -- 双栏列表
+  local listTop = yTop - HEAD_H - 2
+  local function mkList(x, key)
+    local holder = CreateFrame("Frame", nil, frame)
+    holder:SetPoint("TOPLEFT", x, listTop)
+    holder:SetSize(COL_W, VISIBLE * ROW_H)
+    holder:EnableMouseWheel(true)
+    holder:SetScript("OnMouseWheel", function(_, delta)
+      local offKey = (key == "L") and "loff" or "roff"
+      local rows = (key == "L") and state.lrows or state.rrows
+      local maxOff = math.max(0, #rows - VISIBLE)
+      state[offKey] = math.min(maxOff, math.max(0, state[offKey] - delta))
+      Update()
+    end)
+    local pool = {}
+    for i = 1, VISIBLE do
+      local b = MakeRow(holder, i, key)
+      b:SetPoint("TOPLEFT", 0, -(i - 1) * ROW_H)
+      b:SetPoint("TOPRIGHT", 0, -(i - 1) * ROW_H)
+      -- 保存脚本引用供 RefreshRow 恢复 (header 分支移除后)
+      b.__onclick = b:GetScript("OnClick")
+      b.__onenter = b:GetScript("OnEnter")
+      b.__onleave = b:GetScript("OnLeave")
+      pool[i] = b
+    end
+    return pool
+  end
+  frame.lp = mkList(8, "L")
+  frame.rp = mkList(8 + COL_W + 24, "R")
+  frame.Update = Update
+
+  -- 底部: 状态行 + 提示
+  frame.pageText = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  frame.pageText:SetPoint("BOTTOM", 0, 30)
+  frame.pageText:SetTextColor(0.7, 0.7, 0.7)
   frame.hint = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-  frame.hint:SetPoint("BOTTOM", 0, 34)
-  frame.hint:SetTextColor(0.7, 0.7, 0.7)
+  frame.hint:SetPoint("BOTTOM", 0, 14)
+  frame.hint:SetTextColor(0.6, 0.9, 0.6)
 
-  frame:SetScript("OnShow", InitPanel)
+  frame:SetScript("OnShow", function()
+    BuildRows()
+    Update()
+    if frame.defaultTab then frame.defaultTab:Click() end
+  end)
 
   return frame, true
 end
@@ -370,7 +374,9 @@ SlashCmdList["FREELEARN"] = function()
     local f, justBuilt = BuildFrame()
     if justBuilt or not f:IsShown() then
       f:Show()
-      InitPanel() -- 显式再跑一次, 双保险
+      BuildRows()
+      if f.defaultTab then f.defaultTab:Click() end
+      Update()
     else
       f:Hide()
     end
@@ -380,16 +386,14 @@ SlashCmdList["FREELEARN"] = function()
   end
 end
 
--- 数据就绪后预热一次 (检测权限提示)
-local function OnReady()
-  if not FreeLearnData or not FreeLearnClassOrder then
-    if DEFAULT_CHAT_FRAME then DEFAULT_CHAT_FRAME:AddMessage("|cffff4444FreeLearn: 数据文件未加载") end
-  end
-end
 local boot = CreateFrame("Frame")
 boot:RegisterEvent("ADDON_LOADED")
 boot:SetScript("OnEvent", function(self, ev, name)
   if name ~= ADDON then return end
   self:UnregisterEvent("ADDON_LOADED")
-  OnReady()
+  if not FreeLearnData or not FreeLearnSpecs then
+    if DEFAULT_CHAT_FRAME then
+      DEFAULT_CHAT_FRAME:AddMessage("|cffff4444FreeLearn: 数据文件未加载 (Data=" .. tostring(FreeLearnData) .. " Specs=" .. tostring(FreeLearnSpecs) .. ")")
+    end
+  end
 end)
