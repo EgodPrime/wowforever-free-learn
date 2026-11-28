@@ -80,12 +80,24 @@ end
 local function CanCheckKnown()
   return FindKnownAPI() ~= false
 end
-local function SendGM(msg)
-  local ok, err = pcall(SendChatMessage, msg, "SAY")
-  if not ok and DEFAULT_CHAT_FRAME then
-    DEFAULT_CHAT_FRAME:AddMessage("|cffff4444FreeLearn: 命令发送失败 " .. tostring(err))
+
+--================ 状态 ================
+-- mode: "class" | "racial"
+-- 状态
+-- mode: "class" | "racial"
+local state = { cls = nil, mode = "class", spec = 1, lrows = {}, rrows = {}, loff = 0, roff = 0 }
+
+-- ================= 专精 = 全部 .learn 学被动 =================
+-- v0.4.2: 天赋点机制下线。原因: 服务器 character_trait_config 每角色只有
+-- 本职业 1 个 config (绑 chrSpecializationId, 登录校验不符即 reset), 客户端
+-- 拿不到异职业树 -> PurchaseRank 对异职业报 "无法加点 false";
+-- 且单点退点曾把整树清空 (TryRefundToNode 事故)。统一改为 .learn 学被动:
+-- 左键学习 / 右键遗忘, 等级列 (10,15,...,45) 仅模拟加点过程 (等级闸)
+
+local function Chat(msg, color)
+  if DEFAULT_CHAT_FRAME then
+    DEFAULT_CHAT_FRAME:AddMessage((color or "") .. msg .. "|r")
   end
-  return ok
 end
 
 -- 等级门槛: 服务器 .learn 是 GM 命令不检查等级, 拦截必须在客户端做
@@ -100,6 +112,14 @@ local function LevelBlocked(need)
   if not need then return false end -- 跨页种族技 lv="-", 无等级需求
   local pl = PlayerLevel()
   return pl ~= nil and pl < need
+end
+
+local function SendGM(msg)
+  local ok, err = pcall(SendChatMessage, msg, "SAY")
+  if not ok and DEFAULT_CHAT_FRAME then
+    DEFAULT_CHAT_FRAME:AddMessage("|cffff4444FreeLearn: 命令发送失败 " .. tostring(err))
+  end
+  return ok
 end
 
 -- 学习/遗忘后持续刷新: .learn 回包与客户端 spellbook 同步有延迟,
@@ -118,9 +138,7 @@ local function ScheduleRefresh()
   C_Timer.After(0.3, step)
 end
 
---================ 状态 ================
--- mode: "class" | "racial"
-local state = { cls = nil, mode = "class", spec = 1, lrows = {}, rrows = {}, loff = 0, roff = 0 }
+-- (无重置专精: 天赋点已下线, .learn 学的被动用右键 .unlearn 即可)
 
 -- 链状态: 返回 已学数, 最后已学法术, 总级数, 下一个未学法术, 其等级
 local function ChainState(ch)
@@ -195,7 +213,10 @@ local function BuildRightRows()
       if n[2] == si then sec[#sec + 1] = n end
     end
     table.sort(sec, function(a, b) return a[3] < b[3] or (a[3] == b[3] and a[1] < b[1]) end)
-    for _, n in ipairs(sec) do rrows[#rrows + 1] = { spell = n[1], lv = n[3] } end
+    for _, n in ipairs(sec) do
+      -- 专精点位 = 单级模拟加点: {spell,specIdx,lv}; a/b = 已学/总(1/1), 等级解锁 10+5*(row-1)
+      rrows[#rrows + 1] = { spell = n[1], lv = n[3], specNode = true }
+    end
   end
   state.rrows = rrows
   state.roff = 0
@@ -231,7 +252,13 @@ local function MakeRow(parent, index, col)
     local r = self.row
     if not r or not r.spell then return end
     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-    if r.chain then
+    if r.specNode then
+      pcall(GameTooltip.SetSpellByID, GameTooltip, r.spell)
+      GameTooltip:AddLine("专精点位 · 左键学习 · 右键遗忘" ..
+        (LevelBlocked(r.lv) and (" · 需要等级 " .. tostring(r.lv) .. " (当前 " .. tostring(PlayerLevel() or "?") .. ")") or ""),
+        0.85, 0.85, 0.85)
+      GameTooltip:AddLine("|cffaaaaaa(1/1 已学 · 0/1 可学 · 0/0 等级不够, 模拟加点不耗天赋点)|r", 0.7, 0.7, 0.7)
+    elseif r.chain then
       local k, last, n, nxt, nxtLv = ChainState(r.chain)
       pcall(GameTooltip.SetSpellByID, GameTooltip, last or r.spell)
       if k < n then
@@ -300,7 +327,16 @@ local function RefreshRow(w, r)
     w.header:Hide()
     local disp, known = r.spell, false
     local lvText, lvColor = tostring(r.lv), nil
-    if r.chain then
+    if r.specNode then
+      -- 单级模拟加点: a/b = 已学(0|1) / 总(1) — rank2+ Spell ID 服务器不存在,
+      -- 多级仅存于原生 trait 系统; 本职业/跨职业统一 .learn
+      known = IsKnown(r.spell)
+      local open = LevelBlocked(r.lv) and 0 or 1
+      lvText = (known and 1 or 0) .. "/" .. open
+      if known then lvColor = "|cff00ff00"            -- 1/1 已学: 绿
+      elseif open == 0 then lvColor = "|cffff4444"    -- 0/0 等级不够: 红
+      else lvColor = "|cffffff00" end                 -- 0/1 可学: 黄
+    elseif r.chain then
       local k, last, n, nxt, nxtLv = ChainState(r.chain)
       known = (k > 0)
       disp = last or r.spell

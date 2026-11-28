@@ -1,7 +1,7 @@
 -- FreeLearnData v3: 自动生成 — 左职业技能 + 种族技能(独立) + 专精(分节页签)
 -- FreeLearnData[cls][lv]={spell}  训练师(ReqLevel>0, .lookup 验证) + 单职业初始技(lv=1); 种族/通用技已剔除
 -- FreeLearnRacial = {spell,...}  跨职业 createinfo 法术(影遁/战争践踏/攻击…) 去重拉通不分种族, .lookup 验证
--- FreeLearnSpecs[cls] {names[3], nodes={{spell,specIdx,lv}}}  天赋授予法术, 等级=10+5*(row-1)
+-- FreeLearnSpecs[cls] {names[3], nodes={{spell,specIdx,lv}}}  专精点位=单级模拟加点(.learn/.unlearn), a/b=已学/总(1/1), 等级=10+5*(row-1) 解锁
 -- 名字/图标运行时取; 生成 2026-11-28; trainer 1419/1441, starter 207/1457, racial 184/500, talents 465/467
 FreeLearnClassOrder = {1,2,3,4,5,7,8,9,11}
 FreeLearnClassTag = {

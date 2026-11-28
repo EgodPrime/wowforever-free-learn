@@ -30,7 +30,22 @@
 - **技能链合并**（经典 rank 多行 → 一行）：同职业同名训练师技能归链，行尾显示
   **`已学/总级`**（绿，如 `5/6`）；未学链显示首 rank 需求等级（超等级红）。
   左键 `.learn` **下一 rank**（等级闸按下一 rank 算），右键 `.unlearn` **当前最高
-  已学 rank**；满级时点左键提示已满级。
+  已学 rank**；满级点左键提示已满级。
+- **专精页 = 单级 `.learn` 模拟加点**（v0.4.4 定稿，天赋点系统下线）：每个点位
+  一行，行尾 **`a/b`**（`a`=已学 0/1，`b`=等级解锁 0/1）：`1/1` 绿=已学、
+  `0/1` 黄=可学、`0/0` 红=等级不够；左键 `.learn`、右键 `.unlearn`；解锁等级
+  = 节点行位 `10+5*(row-1)`。**为何不搞多级 rank**（取证实录）：服务端
+  `Talent.db2` 的 `SpellRank2..9` 列虽解析得出连续 Spell ID（如致命守护
+  `19552,19553..19556`），但这些 ID 在服务器 **SpellName 不存在**（`.lookup` 实测
+  MISSING，服务器回 `spell id does not exist`）——多级效果只存在于原生
+  `character_trait_entry` trait 系统（仅本职业 config，登录校验）。跨职业/本职业
+  统一单级。
+  **下线原因**（双坑实录）：① 服务器 `character_trait_config` 每角色只有本职业
+  1 个 config（绑 `chrSpecializationId`，登录 `talent_login` 校验不符即 reset），
+  客户端拿不到异职业树 → `PurchaseRank` 对异职业报「无法加点 false」；
+  ② 单点退点用 `C_Traits.TryRefundToNode` 曾**把整树清空**（其语义是「退到该节点
+  为止（含下游连片）」而非级联退自身）——`TryRefundToNode`/`clearEdges=true`
+  **永不再用**。真天赋点若将来要支持，需改服务器 exe 建多 config，不走客户端野路。
 - **交互**：点击后**持续刷新 2.4s**（每 0.3s 一次，最多 8 次）等服务器回包，
   修「学了之后仍灰」；`SPELLS_CHANGED` 事件也触发刷新。
 - 灰色 = 未学会（`SetDesaturated`），彩色 = 已学会（`C_SpellBook.IsSpellKnown` 判定）
@@ -66,7 +81,7 @@ FreeLearnData    = { [class] = { [level] = {spell,...} } }        -- 职业技�
 FreeLearnRacial  = {spell,...}                                -- 种族技能页(去重拉通)
 FreeLearnRaceNames = {}                                       -- 不再分种族, 空表兼容
 FreeLearnChains  = { [class] = { {sp,lv, sp,lv, ...}, ... } }  -- 同名技能链(按lv升序)
-FreeLearnSpecs   = { [class] = { names={3 专精名}, nodes={{spell,specIdx,lv}} } }
+FreeLearnSpecs   = { [class] = { names={3 专精名}, nodes={{spell,specIdx,lv,nodeID,entryID,maxRank}} } }
 ```
 
 | 栏 | 来源 | 量 |
