@@ -69,6 +69,20 @@ local function SendGM(msg)
   end
 end
 
+-- 等级门槛: 服务器 .learn 是 GM 命令不检查等级, 拦截必须在客户端做
+local function PlayerLevel()
+  if not UnitLevel then return nil end
+  local lv = UnitLevel("player")
+  if not lv or lv < 1 then return nil end -- -1/0 = 未知, 不拦
+  return lv
+end
+local function LevelBlocked(need)
+  need = tonumber(need)
+  if not need then return false end -- 跨页种族技 lv="-", 无等级需求
+  local pl = PlayerLevel()
+  return pl ~= nil and pl < need
+end
+
 --================ 状态 ================
 -- mode: "class" | "other" | "racial"
 local state = { cls = nil, mode = "class", spec = 1, lrows = {}, rrows = {}, loff = 0, roff = 0 }
@@ -186,6 +200,9 @@ local function MakeRow(parent, index, col)
     if not r or not r.spell then return end
     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
     pcall(GameTooltip.SetSpellByID, GameTooltip, r.spell)
+    if LevelBlocked(r.lv) then
+      GameTooltip:AddLine("需要等级 " .. tostring(r.lv) .. " (当前 " .. tostring(PlayerLevel()) .. ")", 1, 0.3, 0.3)
+    end
     GameTooltip:AddLine(L.hint, 0.7, 0.7, 0.7)
     GameTooltip:Show()
   end)
@@ -195,7 +212,11 @@ local function MakeRow(parent, index, col)
     local r = self.row
     if not r or not r.spell then return end
     if mouseBtn == "RightButton" then
-      SendGM(".unlearn " .. r.spell)
+      SendGM(".unlearn " .. r.spell) -- 遗忘永远允许 (已学会的就不受等级限制)
+    elseif LevelBlocked(r.lv) then
+      if DEFAULT_CHAT_FRAME then
+        DEFAULT_CHAT_FRAME:AddMessage("|cffff4444自由学习: 需要等级 " .. tostring(r.lv) .. " 才能学习 " .. SpellName(r.spell) .. " (当前 " .. tostring(PlayerLevel()) .. ")|r")
+      end
     else
       SendGM(".learn " .. r.spell)
     end
@@ -228,7 +249,11 @@ local function RefreshRow(w, r)
     w.name:SetTextColor(known and 1 or 0.62, known and 1 or 0.62, known and 1 or 0.62)
     w.lv:Show()
     local lv = tostring(r.lv)
-    if known and lv ~= "-" then lv = "|cff00ff00" .. lv .. "|r" end
+    if known and lv ~= "-" then
+      lv = "|cff00ff00" .. lv .. "|r"
+    elseif LevelBlocked(r.lv) then
+      lv = "|cffff4444" .. lv .. "|r" -- 超出自身等级: 红色
+    end
     w.lv:SetText(lv)
     w:SetScript("OnClick", w.__onclick)
     w:SetScript("OnEnter", w.__onenter)
@@ -479,7 +504,12 @@ end
 
 local boot = CreateFrame("Frame")
 boot:RegisterEvent("ADDON_LOADED")
+boot:RegisterEvent("PLAYER_LEVEL_UP") -- 升级后重刷红/绿等级标示
 boot:SetScript("OnEvent", function(self, ev, name)
+  if ev == "PLAYER_LEVEL_UP" then
+    if frame and frame:IsShown() and frame.Update then frame.Update() end
+    return
+  end
   if name ~= ADDON then return end
   self:UnregisterEvent("ADDON_LOADED")
   if not FreeLearnData or not FreeLearnRacial or not FreeLearnSpecs then
