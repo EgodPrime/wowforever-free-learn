@@ -1,0 +1,10 @@
+## Interface: 16001
+## Title: FreeLearn
+## Title-zhCN: 自由学习
+## Notes: /freelearn — learn any class spell with GM .learn/.unlearn
+## Notes-zhCN: /freelearn — 通过 GM .learn/.unlearn 自由学习任意职业技能
+## Author: egod
+## Version: 0.1.1
+
+FreeLearnData.lua
+FreeLearn.lua
